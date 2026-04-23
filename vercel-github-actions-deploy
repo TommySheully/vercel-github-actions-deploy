@@ -1,0 +1,118 @@
+# Публикация на Vercel через GitHub Actions (Hobby, приватный репозиторий)
+
+## Зачем так делается
+
+На **Hobby** у Vercel для **приватных** репозиториев, подключённых к Git, деплой при пуше привязывается к **автору последнего коммита** в Git. Если пушит коллаборатор, чей email не совпадает с участником team на Vercel, деплой **блокируется** (сообщения вроде «Git author must have access», «Hobby does not support collaboration for private repositories»).
+
+**Идея:** production для ветки `main` вынести в **GitHub Actions**: деплой идёт **Vercel CLI** с **токеном владельца** проекта, а не через Git-интеграцию. Перед `vercel deploy` папка **`.git` удаляется** — в окружение деплоя не попадает автор коммита, и проверка «автор = участник Vercel» не срабатывает.
+
+Параллельно в **`vercel.json`** отключается автодеплой **именно с Git для `main`**, чтобы не плодить лишние/провальные билды, пока `main` публикуется только из Actions.
+
+---
+
+## Что должно быть заранее
+
+- Проект на [Vercel](https://vercel.com) и привязанный **GitHub-репозиторий** (как обычно).
+- Аккаунт, которому **принадлежит** проект на Vercel (тот, кто создаёт токен).
+- Ветка **main** (или сменить в workflow и `vercel.json` под свою ветку).
+- В репозитории — **`package-lock.json`**, согласованный с `package.json` (для шага `npm ci` в CI).
+
+---
+
+## Шаг 1. Секреты в GitHub
+
+**Репозиторий** → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
+
+| Имя secret | Куда взять значение |
+|------------|----------------------|
+| `VERCEL_TOKEN` | [vercel.com/account/tokens](https://vercel.com/account/tokens) — **Create** токен, вставить **целиком**. Должен быть создан под аккаунтом **владельца** проекта на Vercel. |
+| `VERCEL_ORG_ID` | Vercel: **Project** → **Settings** → **General** — **Team / Personal** идентификатор, либо поле `orgId` в `.vercel/project.json` после `npx vercel link` в каталоге проекта. |
+| `VERCEL_PROJECT_ID` | Там же в **General** — **Project ID**, либо `projectId` в `.vercel/project.json`. |
+
+Имена (`VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`) **должны совпадать** с тем, что указано в workflow.
+
+---
+
+## Шаг 2. Файл workflow
+
+Добавьте, например, `.github/workflows/vercel-deploy.yml`:
+
+- Триггеры: `push` в **main** и при необходимости `workflow_dispatch` (ручной запуск).
+- На job: `env` с тремя секретами.
+- Шаги: `checkout` → (опционально) проверка, что секреты не пустые → `npm ci` → `npm run build` (проверка сборки) → глобальная установка Vercel CLI.
+- **Перед деплоем:** `rm -rf .git` — **обязательно** при схеме Hobby + приватный репо + чужие коммиты.
+- **Деплой:** `vercel deploy --prod --yes --token "$VERCEL_TOKEN"` (сборка **на стороне Vercel**).
+
+Ссылка на актуальный вариант в этом репозитории: [`.github/workflows/vercel-deploy.yml`](../.github/workflows/vercel-deploy.yml).
+
+---
+
+## Шаг 3. `vercel.json`
+
+Корень репозитория, файл `vercel.json` — отключение автодеплоя **из Git** для **`main`**, остальное (например, превью веток) можно оставить как настроено в Vercel:
+
+```json
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {
+    "deploymentEnabled": {
+      "main": false
+    }
+  }
+}
+```
+
+Полностью отключить все автодеплои из Git:
+
+```json
+"git": {
+  "deploymentEnabled": false
+}
+```
+
+Документация: [Git Configuration (vercel.json)](https://vercel.com/docs/project-configuration/git-configuration).
+
+---
+
+## Шаг 4. Проверка
+
+1. Убедитесь, что `package-lock.json` в актуальном состоянии (`npm install` при изменениях в `package.json` и коммит lockfile).
+2. Закоммитьте workflow и `vercel.json`, запушьте в **main**.
+3. Во вкладке **Actions** смотрите прогон; в Vercel — новый **Production** deployment.
+
+---
+
+## Копирование схемы в другой репозиторий
+
+1. Скопируйте `.github/workflows/vercel-deploy.yml` (и при необходимости подправьте ветку, версию Node, шаги `npm`/`build`).
+2. Скопируйте `vercel.json` или только блок `git.deploymentEnabled` в свой `vercel.json`.
+3. В **новом** репозитории создайте **те же три secret** (значения — из **того** проекта Vercel, куда публикуете: свой `VERCEL_ORG_ID` / `VERCEL_PROJECT_ID` у каждого проекта свои).
+4. Сохраните `rm -rf .git` перед `vercel deploy`, если снова Hobby + private + разные авторы коммитов.
+
+---
+
+## Типичные проблемы
+
+| Симптом | Что проверить |
+|--------|----------------|
+| `npm ci` падает с длинной «справкой» | `package-lock.json` не совпадает с `package.json` — обновить lockfile и закоммитить. |
+| `No credentials` / `pass "--token"` | В workflow передан `--token` и в GitHub задан `VERCEL_TOKEN`. |
+| В Vercel: *Deployment Blocked* / *Git author … must have access* | Не удаляется `.git` перед деплоем, или токен не владельца, или не отключён автодеплой для `main` и срабатывает ещё и интеграция Git. |
+| «Unexpected error» в CLI, детали в веб-интерфейсе | Открыть **Inspect** у деплоя на Vercel — там обычно точная причина. |
+| В дашборде нет commit/автора | Ожидаемо: деплой без метаданных Git после `rm -rf .git`. |
+
+---
+
+## Другие варианты (кратко)
+
+- **Vercel Pro** и приглашение коллаборатора в team — тогда не нужен обход с удалением `.git`.
+- **Deploy Hook** + `curl` в Actions — альтернатива вместо CLI; URL хука хранить в secret.
+- **Единый автор коммитов** (email владельца в `git config`) — без смены workflow, но удобно не всем.
+
+---
+
+## Ссылки
+
+- [Vercel: Git `deploymentEnabled`](https://vercel.com/docs/project-configuration/git-configuration#git.deploymentenabled)  
+- [Vercel CLI: deploy](https://vercel.com/docs/cli/deploy)  
+- [Troubleshoot project collaboration](https://vercel.com/docs/deployments/troubleshoot-project-collaboration)
