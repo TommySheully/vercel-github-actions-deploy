@@ -1,0 +1,118 @@
+# Publishing to Vercel via GitHub Actions (Hobby, private repository)
+
+## Why this approach
+
+On the **Hobby** plan, Vercel ties deployments from a connected **private** Git repository to the **author of the latest commit** in Git. If a collaborator pushes and their email is not a team member on Vercel, the deployment is **blocked** (messages like “Git author must have access” or “Hobby does not support collaboration for private repositories”).
+
+**Approach:** move production deploys for **`main`** to **GitHub Actions**: deploy with the **Vercel CLI** using the project **owner’s token**, not the default Git integration. **Before** `vercel deploy`, remove the **`.git` directory** so commit author metadata is not sent with the deploy, and the “author must be a Vercel team member” check does not apply.
+
+At the same time, **`vercel.json`** turns off Git-triggered **automatic deployments** for **`main`** so you do not get extra or failing builds while `main` is only published from Actions.
+
+---
+
+## Prerequisites
+
+- A project on [Vercel](https://vercel.com) with the **GitHub repository** connected (as usual).
+- The account that **owns** the Vercel project (the one that creates the token).
+- Branch **main** (or change the workflow and `vercel.json` to your branch).
+- A **`package-lock.json`** in sync with **`package.json`** (required for the `npm ci` step in CI).
+
+---
+
+## Step 1. GitHub secrets
+
+**Repository** → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
+
+| Secret name | Where the value comes from |
+|-------------|----------------------------|
+| `VERCEL_TOKEN` | [vercel.com/account/tokens](https://vercel.com/account/tokens) — **Create** a token and paste the **full** value. It must be created for the Vercel account that **owns** the project. |
+| `VERCEL_ORG_ID` | Vercel: **Project** → **Settings** → **General** — team / personal scope id, or the `orgId` field in `.vercel/project.json` after `npx vercel link` in the project directory. |
+| `VERCEL_PROJECT_ID` | Same **General** page — **Project ID**, or `projectId` in `.vercel/project.json`. |
+
+The names (`VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`) must **match** what the workflow uses.
+
+---
+
+## Step 2. Workflow file
+
+Add, for example, `.github/workflows/vercel-deploy.yml`:
+
+- Triggers: `push` to **main** and, if needed, `workflow_dispatch` (manual run).
+- On the job: `env` with the three secrets.
+- Steps: `checkout` → (optional) verify secrets are non-empty → `npm ci` → `npm run build` (sanity build) → install Vercel CLI globally.
+- **Before deploy:** `rm -rf .git` — **required** for Hobby + private repo + commits from other authors.
+- **Deploy:** `vercel deploy --prod --yes --token "$VERCEL_TOKEN"` (build runs **on Vercel**).
+
+Reference in this repository: [`.github/workflows/vercel-deploy.yml`](../.github/workflows/vercel-deploy.yml).
+
+---
+
+## Step 3. `vercel.json`
+
+In the repo root, a `vercel.json` that disables **Git** auto-deploy for **`main`**; branch previews can keep working depending on your Vercel settings:
+
+```json
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {
+    "deploymentEnabled": {
+      "main": false
+    }
+  }
+}
+```
+
+To turn off **all** automatic deployments from Git:
+
+```json
+"git": {
+  "deploymentEnabled": false
+}
+```
+
+Documentation: [Git configuration (vercel.json)](https://vercel.com/docs/project-configuration/git-configuration).
+
+---
+
+## Step 4. Verify
+
+1. Ensure `package-lock.json` is up to date (run `npm install` when `package.json` changes and commit the lockfile).
+2. Commit the workflow and `vercel.json`, push to **main**.
+3. Check the **Actions** run; in Vercel, confirm a new **Production** deployment.
+
+---
+
+## Reusing in another repository
+
+1. Copy `.github/workflows/vercel-deploy.yml` (adjust branch, Node version, and `npm` / `build` steps if needed).
+2. Copy `vercel.json` or merge the `git.deploymentEnabled` block into your existing `vercel.json`.
+3. In the **new** repository, add the **same three secrets** (values come from the **Vercel project** you deploy to; `VERCEL_ORG_ID` / `VERCEL_PROJECT_ID` are per project).
+4. Keep `rm -rf .git` before `vercel deploy` if you are still on **Hobby + private repo + different commit authors**.
+
+---
+
+## Common issues
+
+| Symptom | What to check |
+|--------|----------------|
+| `npm ci` fails with a long “usage” help block | `package-lock.json` is out of sync with `package.json` — refresh the lockfile and commit. |
+| `No credentials` / `pass "--token"` | The workflow passes `--token` and `VERCEL_TOKEN` is set in GitHub. |
+| Vercel: *Deployment Blocked* / *Git author … must have access* | `.git` is not removed before deploy, the token is not the owner’s, or Git auto-deploy for `main` is still on and the Git integration also fires. |
+| “Unexpected error” in the CLI, details in the web UI | Open **Inspect** on the deployment in Vercel for the real error message. |
+| No commit/author in the dashboard | Expected when deploying without Git metadata after `rm -rf .git`. |
+
+---
+
+## Other options (short)
+
+- **Vercel Pro** and add the collaborator to the team — no need to strip `.git`.
+- **Deploy Hook** + `curl` in Actions — alternative to the CLI; store the hook URL in a secret.
+- **Single commit author** (owner’s email in `git config`) — no workflow change, but not always acceptable.
+
+---
+
+## Links
+
+- [Vercel: `git.deploymentEnabled`](https://vercel.com/docs/project-configuration/git-configuration#git.deploymentenabled)  
+- [Vercel CLI: deploy](https://vercel.com/docs/cli/deploy)  
+- [Troubleshoot project collaboration](https://vercel.com/docs/deployments/troubleshoot-project-collaboration)
